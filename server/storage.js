@@ -2,12 +2,13 @@ export function createStore(env, fetcher=fetch){
   const base = env.SUPABASE_URL?.replace(/\/$/,"");
   const key = env.SUPABASE_SECRET_KEY || env.SUPABASE_SERVICE_ROLE_KEY;
   async function request(path, options={}){
-    const result=await fetcher(base+"/rest/v1/"+path,{method:options.method||"GET",headers:{apikey:key,Authorization:"Bearer "+key,"Content-Type":"application/json",Prefer:options.prefer||"return=representation"},...(options.body?{body:JSON.stringify(options.body)}:{}),signal:AbortSignal.timeout(12000)});
+    const result=await fetcher(base+"/rest/v1/"+path,{method:options.method||"GET",headers:{apikey:key,...(key?.startsWith("sb_secret_")?{}:{Authorization:"Bearer "+key}),"Content-Type":"application/json",Prefer:options.prefer||"return=representation"},...(options.body?{body:JSON.stringify(options.body)}:{}),signal:AbortSignal.timeout(12000)});
     if(!result.ok){const ex=new Error("Registration database unavailable");ex.status=result.status;throw ex}
     if(result.status===204)return [];
     return await result.json();
   }
   return {
+    async healthCheck(){await request("registrations?select=id&limit=0");return true},
     async getByToken(tokenHash){return (await request("registrations?token_hash=eq."+encodeURIComponent(tokenHash)+"&limit=1"))[0]},
     async getByOrder(orderId){return (await request("registrations?order_id=eq."+encodeURIComponent(orderId)+"&limit=1"))[0]},
     async create(row){let r=await request("registrations?on_conflict=token_hash",{method:"POST",body:row,prefer:"resolution=ignore-duplicates,return=representation"});return r[0]||null},

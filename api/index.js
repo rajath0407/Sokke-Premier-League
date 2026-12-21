@@ -39,9 +39,18 @@ export function createHandler(env=process.env, overrides={}){
     for(const p of result.items||[])if(validCapture(p,row))return await mark(row,p);
     return row;
   }
+  let dbHealthCache;
+  async function databaseHealth(){
+    if(!databaseReady||demo)return false;
+    if(!dbHealthCache||Date.now()-dbHealthCache.time>30000){
+      dbHealthCache={time:Date.now(),result:Promise.resolve().then(()=>store.healthCheck()).then(Boolean).catch(()=>false)};
+    }
+    return await dbHealthCache.result;
+  }
   return async function handle(req){
     const u=new URL(req.url),op=u.searchParams.get("op")||"config";
     try{
+      if(op==="health"&&req.method==="GET"){const ready=await databaseHealth();return json({ready},ready?200:503)}
       if(op==="config"&&req.method==="GET")return json({open,mode,amount,paymentMethod:method,paymentLinkConfigured:Boolean(hostedURL),paymentLinkApproved:env.PAYMENT_LINK_APPROVED==="true",organizerEmail:env.ORGANIZER_EMAIL||"",formApproved:demo?false:env.FORM_APPROVED==="true"});
       if(op==="register"&&req.method==="POST"){
         if(!open)return fail("Registration is not open yet.",503);

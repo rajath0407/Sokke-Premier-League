@@ -1,7 +1,7 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {createHandler} from "../api/index.js";
-import {memoryStore} from "../server/storage.js";
+import {createStore,memoryStore} from "../server/storage.js";
 import {hmac,parseFee,validCapture} from "../server/payment.js";
 import {validateFields} from "../public/fields.js";
 const sample={fullName:"Test Player",phone:"9876543210",email:"test@example.com",location:"Sokke",role:"All-rounder",batting:"Right-hand bat",bowling:"Right-arm pace",experience:"Recreational"};
@@ -59,4 +59,22 @@ test("new fee defaults to 100 rupees and unapproved hosted page never opens",asy
  assert.equal(original.amount,15000);assert.ok(original.paymentURL);
  const fresh=createHandler({...base,PAYMENT_LINK_APPROVED:"true"},{store});
  const [,prior]=await call(fresh,"status",{token});assert.equal(prior.amount,15000);assert.equal(prior.paymentURL,undefined);
+});
+
+test("Supabase server credentials use correct headers and health exposes no records",async()=>{
+ let requests=[];
+ const fetcher=async(url,opts)=>{requests.push({url,headers:opts.headers});return Response.json([])};
+ const secretStore=createStore({...env,SUPABASE_SECRET_KEY:"sb_secret_mock"},fetcher);
+ const legacyStore=createStore({...env,SUPABASE_SECRET_KEY:"",SUPABASE_SERVICE_ROLE_KEY:"mock_legacy"},fetcher);
+ assert.equal(await secretStore.healthCheck(),true);
+ assert.equal(requests[0].headers.apikey,"sb_secret_mock");
+ assert.equal(requests[0].headers.Authorization,undefined);
+ assert.ok(requests[0].url.endsWith("/registrations?select=id&limit=0"));
+ await legacyStore.healthCheck();
+ assert.equal(requests[1].headers.Authorization,"Bearer mock_legacy");
+ const [code,health]=await call(createHandler(env,{store:secretStore}),"health");
+ assert.equal(code,200);assert.deepEqual(health,{ready:true});
+ const [badCode,bad]=await call(createHandler(env,{store:{healthCheck:async()=>{throw Error("private error")}}}),"health");
+ assert.equal(badCode,503);assert.deepEqual(bad,{ready:false});
+ assert.equal((await call(createHandler({...env,SUPABASE_SECRET_KEY:""}),"health"))[0],503);
 });
