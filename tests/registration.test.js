@@ -2,7 +2,7 @@ import {test} from "node:test";
 import assert from "node:assert/strict";
 import {createHandler} from "../api/index.js";
 import {createStore,memoryStore} from "../server/storage.js";
-import {hmac,parseFee,validCapture} from "../server/payment.js";
+import {createRazorpayClient,hmac,parseFee,validCapture} from "../server/payment.js";
 import {validateFields} from "../public/fields.js";
 const sample={fullName:"Test Player",phone:"9876543210",email:"test@example.com",location:"Sokke",role:"All-rounder",batting:"Right-hand bat",bowling:"Right-arm pace",experience:"Recreational"};
 const token="a".repeat(64);
@@ -10,11 +10,11 @@ const env={REGISTRATION_FEE_INR:"100",PAYMENT_MODE:"test",FORM_APPROVED:"true",R
 async function call(handler,op,body,headers={}){const r=await handler(new Request("http://localhost/api/index?op="+op,{method:body===undefined?"GET":"POST",headers:{...(body!==undefined?{"Content-Type":"application/json"}:{}),...headers},...(body!==undefined?{body:typeof body==="string"?body:JSON.stringify(body)}:{})}));return [r.status,await r.json()]}
 test("validates required fields, phone and options",()=>{assert.deepEqual(validateFields(sample).errors,{});assert.equal(validateFields({...sample,phone:"123"}).errors.phone,"Enter a valid 10-digit Indian mobile number.");assert.ok(validateFields({...sample,role:"Unknown"}).errors.role);assert.equal(parseFee("100"),10000);assert.equal(parseFee("100.50"),10050);assert.equal(parseFee("-100"),null)});
 test("production remains closed without approved form / secrets, demo disabled on Vercel",async()=>{const h=createHandler({...env,FORM_APPROVED:"false",SPL_LOCAL_DEMO:"1",VERCEL:"1"});const [s,c]=await call(h,"config");assert.equal(s,200);assert.equal(c.open,false);assert.equal(c.mode,"test");assert.equal(c.amount,10000);assert.equal(JSON.stringify(c).includes("never-expose-me"),false);assert.equal((await call(h,"register",{token,consent:true,player:sample}))[0],503);assert.equal((await call(h,"demo-pay",{token}))[0],404)});
-test("local demo supports full registration and dashboard, reuses same order",async()=>{const h=createHandler({SPL_LOCAL_DEMO:"1",REGISTRATION_FEE_INR:"100"});assert.equal((await call(h,"config"))[1].mode,"demo");const [s,p]=await call(h,"register",{token,player:sample,consent:true,amount:1});assert.equal(s,200);assert.equal(p.amount,10000);assert.equal(p.status,"pending");assert.equal((await call(h,"register",{token,player:sample,consent:true}))[1].orderId,p.orderId);const [ps,paid]=await call(h,"demo-pay",{token});assert.equal(ps,200);assert.equal(paid.status,"paid");assert.equal((await call(h,"status",{token}))[1].status,"paid");assert.equal((await call(h,"admin"))[0],401);const [a,admin]=await call(h,"admin",undefined,{Authorization:"Bearer demo-admin"});assert.equal(a,200);assert.equal(admin.rows.length,1);assert.equal(admin.rows[0].player.fullName,sample.fullName);assert.equal(admin.rows[0].token_hash,undefined)});
+test("local demo supports full registration and dashboard, reuses same order",async()=>{const h=createHandler({SPL_LOCAL_DEMO:"1",REGISTRATION_FEE_INR:"100"});assert.equal((await call(h,"config"))[1].mode,"demo");const [s,p]=await call(h,"register",{token,player:sample,consent:true,amount:10000});assert.equal(s,200);assert.equal(p.amount,10000);assert.equal(p.status,"pending");assert.equal((await call(h,"register",{token,player:sample,consent:true}))[1].orderId,p.orderId);const [ps,paid]=await call(h,"demo-pay",{token});assert.equal(ps,200);assert.equal(paid.status,"paid");assert.equal((await call(h,"status",{token}))[1].status,"paid");assert.equal((await call(h,"admin"))[0],401);const [a,admin]=await call(h,"admin",undefined,{Authorization:"Bearer demo-admin"});assert.equal(a,200);assert.equal(admin.rows.length,1);assert.equal(admin.rows[0].player.fullName,sample.fullName);assert.equal(admin.rows[0].token_hash,undefined)});
 test("server-created amount, signature validation, capture checks, webhook and admin protection",async()=>{
  let payment={id:"pay_test",order_id:"order_test",amount:10000,currency:"INR",status:"authorized"};let createCount=0;
  const h=createHandler(env,{store:memoryStore(),razorpay:async(path,body)=>{if(path==="/orders"){createCount++;assert.equal(body.amount,10000);return {id:"order_test",amount:body.amount,currency:"INR"}}if(path==="/payments/pay_test")return payment;if(path==="/orders/order_test/payments")return {items:[payment]};throw Error("unknown request")}});
- const [s,p]=await call(h,"register",{token,player:sample,consent:true,amount:1});assert.equal(s,200);assert.equal(p.status,"pending");assert.equal(p.amount,10000);await call(h,"register",{token,player:sample,consent:true});assert.equal(createCount,1);
+ const [s,p]=await call(h,"register",{token,player:sample,consent:true,amount:10000});assert.equal(s,200);assert.equal(p.status,"pending");assert.equal(p.amount,10000);assert.equal(p.order_id,p.orderId);assert.equal(p.currency,"INR");await call(h,"register",{token,player:sample,consent:true});assert.equal(createCount,1);
  const payload={token,razorpay_order_id:p.orderId,razorpay_payment_id:payment.id,razorpay_signature:"invalid"};
  assert.equal((await call(h,"verify",payload))[0],400);payload.razorpay_signature=hmac(env.RAZORPAY_KEY_SECRET,p.orderId+"|"+payment.id);
  assert.equal((await call(h,"verify",payload))[1].status,"pending");
@@ -87,4 +87,33 @@ test("hosted test mode is isolated and a test URL cannot be approved for live mo
  const live=createHandler({...hosted,PAYMENT_MODE:"live"},{store});assert.equal((await call(live,"config"))[1].open,false);
  assert.equal((await call(live,"status",{token}))[0],404);
  const [,admin]=await call(h,"admin",undefined,{Authorization:"Bearer "+hosted.ADMIN_TOKEN});assert.equal(admin.mode,"test");assert.equal(admin.rows.length,1);
+});
+
+test("checkout aliases enforce fixed fee, required signature fields, and capture verification",async()=>{
+ const store=memoryStore();const envNoWebhook={...env,RAZORPAY_WEBHOOK_SECRET:""};let requests=0;
+ const provider=async(path,params)=>{requests++;if(path==="/orders?count=1")return {items:[]};if(path==="/orders"){assert.equal(params.amount,10000);assert.equal(params.currency,"INR");assert.equal(params.partial_payment,false);return {id:"order_standard",amount:10000,currency:"INR"}}if(path==="/payments/pay_standard")return {id:"pay_standard",order_id:"order_standard",amount:10000,currency:"INR",status:"captured"};throw Error("unexpected operation")};
+ const h=createHandler(envNoWebhook,{store,razorpay:provider});
+ const [,cfg]=await call(h,"config");assert.equal(cfg.open,true);assert.equal(cfg.paymentMethod,"checkout");
+ assert.equal((await call(h,"create-order",{token,player:sample,consent:true,amount:1}))[0],400);
+ assert.equal((await call(h,"create-order",{token,player:sample,consent:true,amount:20000}))[0],400);
+ assert.equal(requests,0);
+ const [s,p]=await call(h,"create-order",{token,player:sample,consent:true});assert.equal(s,200);assert.equal(p.order_id,"order_standard");assert.equal(p.amount,10000);assert.equal(p.currency,"INR");assert.equal(p.key,env.RAZORPAY_KEY_ID);assert.equal(JSON.stringify(p).includes(env.RAZORPAY_KEY_SECRET),false);
+ assert.equal((await call(h,"verify-payment",{token}))[0],400);
+ const payload={token,razorpay_order_id:p.order_id,razorpay_payment_id:"pay_standard",razorpay_signature:"0".repeat(64)};
+ assert.equal((await call(h,"verify-payment",payload))[0],400);
+ assert.equal((await store.getByOrder(p.order_id)).payment_status,"pending");
+ payload.razorpay_signature=hmac(env.RAZORPAY_KEY_SECRET,p.order_id+"|pay_standard");
+ const [verified,result]=await call(h,"verify-payment",payload);assert.equal(verified,200);assert.equal(result.success,true);assert.equal(result.status,"paid");
+ assert.equal((await call(h,"webhook",{}))[0],503);
+ assert.equal((await call(h,"checkout-health"))[1].ready,true);
+ const live=createHandler({...envNoWebhook,PAYMENT_MODE:"live",RAZORPAY_KEY_ID:"rzp_live_fake"},{store,razorpay:provider});assert.equal((await call(live,"config"))[1].open,false);
+});
+test("Razorpay SDK adapter sanitizes failures and routes supported operations",async()=>{
+ const mock={api:{rq:{defaults:{}}},orders:{create:async p=>({id:"order_mock",...p}),all:async({count})=>({count}),fetchPayments:async id=>({items:[{order_id:id}]})},payments:{fetch:async id=>({id})}};
+ const client=createRazorpayClient(env,options=>{assert.equal(options.key_id,env.RAZORPAY_KEY_ID);assert.equal(options.key_secret,env.RAZORPAY_KEY_SECRET);return mock});
+ assert.equal((await client("/orders",{amount:10000,currency:"INR",receipt:"test"})).id,"order_mock");
+ assert.equal(mock.api.rq.defaults.timeout,15000);assert.equal((await client("/orders?count=1")).count,1);
+ assert.equal((await client("/orders/order_mock/payments")).items[0].order_id,"order_mock");assert.equal((await client("/payments/pay_mock")).id,"pay_mock");
+ for(const statusCode of [401,500]){const failure=createRazorpayClient(env,()=>({orders:{create:async()=>{throw {statusCode,error:{description:"private provider error"}}}}}));
+ const h=createHandler(env,{store:memoryStore(),razorpay:failure});const [status,response]=await call(h,"create-order",{token,player:sample,consent:true});assert.equal(status,statusCode);assert.equal(JSON.stringify(response).includes("private provider error"),false);}
 });

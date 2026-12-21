@@ -18,7 +18,8 @@ export function createHandler(env=process.env, overrides={}){
   const amount=parseFee(env.REGISTRATION_FEE_INR||"100");
   const mode=demo?"demo":env.PAYMENT_MODE==="live"?"live":"test";
   const databaseReady=Boolean(env.SUPABASE_URL&&(env.SUPABASE_SECRET_KEY||env.SUPABASE_SERVICE_ROLE_KEY));
-  const checkoutReady=Boolean(databaseReady&&env.RAZORPAY_KEY_ID?.startsWith(mode==="live"?"rzp_live_":"rzp_test_")&&env.RAZORPAY_KEY_SECRET&&env.RAZORPAY_WEBHOOK_SECRET&&parseFee(env.REGISTRATION_FEE_INR));
+  const checkoutCredentials=Boolean(env.RAZORPAY_KEY_ID?.startsWith(mode==="live"?"rzp_live_":"rzp_test_")&&env.RAZORPAY_KEY_SECRET);
+  const checkoutReady=Boolean(databaseReady&&checkoutCredentials&&(mode!=="live"||env.RAZORPAY_WEBHOOK_SECRET)&&parseFee(env.REGISTRATION_FEE_INR));
   const method=!demo&&env.PAYMENT_METHOD==="hosted_link"?"hosted_link":"checkout";
   const hostedURL=/^https:\/\/rzp\.io\/rzp\/[A-Za-z0-9]+$/.test(env.HOSTED_PAYMENT_URL||"")?env.HOSTED_PAYMENT_URL:null;
   const hostedReady=Boolean(databaseReady&&typeof env.ADMIN_TOKEN==="string"&&env.ADMIN_TOKEN.length>=32&&["test","live"].includes(mode)&&env.PAYMENT_LINK_MODE===mode&&hostedURL&&env.PAYMENT_LINK_APPROVED==="true"&&parseFee(env.REGISTRATION_FEE_INR));
@@ -27,7 +28,7 @@ export function createHandler(env=process.env, overrides={}){
   const store=overrides.store||(demo?memoryStore():createStore(env));
   const razorpay=overrides.razorpay||createRazorpayClient(env);
   const find=async token=>{const row=tokenOK(token)?await store.getByToken(sha256(token)):null;return row?.payment_mode===mode?row:null};
-  const responseFor=row=>({...publicRow(row),mode,...(row.payment_method==="hosted_link"&&row.payment_status!=="paid"&&open&&method==="hosted_link"&&row.amount_paise===amount&&!row.submitted_payment_id?{paymentURL:hostedURL}:{}),...(row.order_id&&row.payment_status!=="paid"&&open?{orderId:row.order_id,key:demo?null:env.RAZORPAY_KEY_ID}:{})});
+  const responseFor=row=>({...publicRow(row),mode,...(row.payment_method==="hosted_link"&&row.payment_status!=="paid"&&open&&method==="hosted_link"&&row.amount_paise===amount&&!row.submitted_payment_id?{paymentURL:hostedURL}:{}),...(row.order_id&&row.payment_status!=="paid"&&open&&method==="checkout"?{orderId:row.order_id,order_id:row.order_id,currency:"INR",key:demo?null:env.RAZORPAY_KEY_ID}:{})});
   function authorizedAdmin(req){const admin=demo?"demo-admin":env.ADMIN_TOKEN;return Boolean(admin&&(demo||admin.length>=32)&&secureEqual(req.headers.get("authorization"),"Bearer "+admin));}
   async function mark(row,payment){
     if(!validCapture(payment,row))return null;
@@ -39,7 +40,7 @@ export function createHandler(env=process.env, overrides={}){
     for(const p of result.items||[])if(validCapture(p,row))return await mark(row,p);
     return row;
   }
-  let dbHealthCache;
+  let dbHealthCache,checkoutHealthCache;
   async function databaseHealth(){
     if(!databaseReady||demo)return false;
     if(!dbHealthCache||Date.now()-dbHealthCache.time>30000){
@@ -47,15 +48,24 @@ export function createHandler(env=process.env, overrides={}){
     }
     return await dbHealthCache.result;
   }
+  async function checkoutHealth(){
+    if(!checkoutCredentials||demo)return false;
+    if(!checkoutHealthCache||Date.now()-checkoutHealthCache.time>60000){
+      checkoutHealthCache={time:Date.now(),result:razorpay("/orders?count=1").then(()=>true).catch(()=>false)};
+    }
+    return await checkoutHealthCache.result;
+  }
   return async function handle(req){
     const u=new URL(req.url),op=u.searchParams.get("op")||"config";
     try{
+      if(op==="checkout-health"&&req.method==="GET"){const ready=await checkoutHealth();return json({ready},ready?200:503)}
       if(op==="health"&&req.method==="GET"){const ready=await databaseHealth();return json({ready},ready?200:503)}
       if(op==="config"&&req.method==="GET")return json({open,mode,amount,paymentMethod:method,paymentLinkConfigured:Boolean(hostedURL),paymentLinkApproved:env.PAYMENT_LINK_APPROVED==="true"&&env.PAYMENT_LINK_MODE===mode,organizerEmail:env.ORGANIZER_EMAIL||"",formApproved:demo?false:env.FORM_APPROVED==="true"});
-      if(op==="register"&&req.method==="POST"){
+      if((op==="register"||op==="create-order")&&req.method==="POST"){
         if(!open)return fail("Registration is not open yet.",503);
         const b=await body(req);
         if(!b||!tokenOK(b.token)||b.consent!==true)return fail("Confirm your entry before proceeding.");
+        if(b.amount!==undefined&&(!Number.isSafeInteger(b.amount)||b.amount<100||b.amount!==amount))return fail("The registration amount must match the fixed fee.");
         const {values,errors}=validateFields(b.player);
         if(Object.keys(errors).length)return json({error:"Check your registration details.",fields:errors},400);
         let row=await find(b.token),claimed=false;
@@ -67,24 +77,28 @@ export function createHandler(env=process.env, overrides={}){
         if(!row)return fail("Please try again.",503);
         if(row.payment_status==="paid")return json(responseFor(row));
         if(row.payment_method==="hosted_link")return json(responseFor(row));
-        if(row.order_id)return json({...publicRow(row),orderId:row.order_id,key:demo?null:env.RAZORPAY_KEY_ID,mode});
+        if(row.order_id)return json(responseFor(row));
         if(!claimed&&row.payment_status==="order_error"){const retried=await store.retryCreate(row.id);claimed=Boolean(retried);if(retried)row=retried}
         if(!claimed)return fail("Your payment order is being prepared. Wait a few seconds and try again.",409);
         try{
-          const order=demo?{id:"order_demo"+row.id.replaceAll("-",""),amount:row.amount_paise,currency:"INR"}:await razorpay("/orders",{amount:row.amount_paise,currency:"INR",receipt:row.reference,notes:{registration:row.reference}});
+          const order=demo?{id:"order_demo"+row.id.replaceAll("-",""),amount:row.amount_paise,currency:"INR"}:await razorpay("/orders",{amount:row.amount_paise,currency:"INR",receipt:row.reference,partial_payment:false,notes:{registration:row.reference}});
           if(!validProviderId(order.id,"order")||order.amount!==row.amount_paise||order.currency!=="INR")throw new Error("Invalid order");
           row=await store.setOrder(row.id,order.id);
           if(!row)throw new Error("Order storage failed");
-          return json({...publicRow(row),orderId:row.order_id,key:demo?null:env.RAZORPAY_KEY_ID,mode});
+          return json(responseFor(row));
         }catch(error){if(row?.id)await store.failCreate(row.id).catch(()=>{});throw error}
       }
-      if(op==="verify"&&req.method==="POST"){
-        const b=await body(req),row=await find(b?.token);if(!row)return fail("Registration not found.",404);
-        if(demo||!row.order_id)return fail("Invalid payment verification.");
-        if(!validProviderId(b.razorpay_payment_id,"pay")||b.razorpay_order_id!==row.order_id||!secureEqual(hmac(env.RAZORPAY_KEY_SECRET,row.order_id+"|"+b.razorpay_payment_id),b.razorpay_signature))return fail("Payment could not be verified.",400);
-        if(row.payment_status==="paid")return json(publicRow(row));
+      if((op==="verify"||op==="verify-payment")&&req.method==="POST"){
+        const b=await body(req);
+        if(!b||!tokenOK(b.token)||!validProviderId(b.razorpay_order_id,"order")||!validProviderId(b.razorpay_payment_id,"pay")||typeof b.razorpay_signature!=="string"||!/^([a-f0-9]{64})$/.test(b.razorpay_signature))return fail("Complete payment verification fields are required.",400);
+        const row=await find(b.token);if(!row)return fail("Registration not found.",404);
+        if(demo||!checkoutCredentials||row.payment_method!=="checkout"||!row.order_id)return fail("Invalid payment verification.",400);
+        if(b.razorpay_order_id!==row.order_id||!secureEqual(hmac(env.RAZORPAY_KEY_SECRET,row.order_id+"|"+b.razorpay_payment_id),b.razorpay_signature))return fail("Payment could not be verified.",400);
+        if(row.payment_status==="paid")return row.payment_id===b.razorpay_payment_id?json({...publicRow(row),success:true}):fail("Payment does not match the confirmed registration.",400);
         const payment=await razorpay("/payments/"+b.razorpay_payment_id);
-        const paid=await mark(row,payment);return json(publicRow(paid||row));
+        if(payment?.id!==b.razorpay_payment_id)return fail("Payment could not be verified.",400);
+        const paid=await mark(row,payment);
+        return json({...publicRow(paid||row),success:Boolean(paid?.payment_status==="paid")});
       }
       if(op==="status"&&req.method==="POST"){
         const b=await body(req),row=await find(b?.token);if(!row)return fail("Registration not found.",404);
@@ -111,7 +125,7 @@ export function createHandler(env=process.env, overrides={}){
         return json(publicRow(await store.markPaid(row,{id:"pay_demo"+row.id.replaceAll("-",""),order_id:row.order_id})));
       }
       if(op==="webhook"&&req.method==="POST"&&!demo){
-        if(!checkoutReady)return fail("Webhook unavailable",503);
+        if(!checkoutReady||!env.RAZORPAY_WEBHOOK_SECRET)return fail("Webhook unavailable",503);
         const raw=await req.text();if(raw.length>100000||!secureEqual(hmac(env.RAZORPAY_WEBHOOK_SECRET,raw),req.headers.get("x-razorpay-signature")))return fail("Invalid signature",401);
         const event=JSON.parse(raw);if(!["payment.captured","order.paid"].includes(event.event))return json({received:true});
         const payload=event.payload?.payment?.entity;
@@ -135,7 +149,7 @@ export function createHandler(env=process.env, overrides={}){
         const rows=await store.list(offset,mode);return json({rows,mode,hasMore:rows.length===100});
       }
       return fail("Not found.",404);
-    }catch(error){if(error.clientError)return fail(error.message,error.clientError);console.error("SPL API request failed:",error.name||"Error",error.status||"");return fail("Something went wrong. Please retry or contact the organizer.",503)}
+    }catch(error){if(error.clientError)return fail(error.message,error.clientError);if(error.providerError)return fail(error.status===401?"Razorpay authentication is not configured correctly. Contact the organizer.":"Razorpay is temporarily unavailable. Try again later.",error.status===401?401:500);console.error("SPL API request failed:",error.name||"Error",error.status||"");return fail("Something went wrong. Please retry or contact the organizer.",503)}
   }
 }
 const handler=createHandler();

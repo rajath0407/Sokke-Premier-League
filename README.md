@@ -6,13 +6,14 @@ Player registration website, with an organizer dashboard and a Razorpay/Supabase
 
 The supplied Google Form requires Google sign-in. The current fields are a provisional, editable player-registration form, not a verified copy. Confirm every question, required field, option, privacy notice and any photo upload before launch. The shared form schema is in `public/fields.js`. The production API refuses to accept registrations until `FORM_APPROVED=true` and `REGISTRATION_OPEN=true`, plus valid configuration.
 
-This code is prepared but not a live deployment. Razorpay and Supabase integrations require an account and live/test keys. Only local/demo and mocked service tests have been run so far; verify real integration in test mode.
+The Vercel website uses the provided test account for Standard Checkout. Test Mode is not real payment collection. Complete the go-live checklist and configure separate live credentials before enabling real registrations.
 
 ## Run locally
 
-Requires Node.js 22 or newer. There are no application runtime npm dependencies.
+Requires Node.js 22 or newer. Install the pinned Razorpay Node SDK using the committed lockfile.
 
 ```sh
+npm ci
 npm run dev
 ```
 
@@ -23,12 +24,12 @@ npm test
 npm run build
 ```
 
-To test a configured backend locally, copy `.env.example` to `.env.local`, fill the actual server-side values, and run `npm start`.
+To test a configured backend locally, copy `.env.example` to a gitignored `.env` (or `.env.local` for overrides), fill the server-side values, and run `npm start`. Configured checkout requires your server-only Supabase credential, test Razorpay keys, and approved/open flags. Never commit either environment file.
 
 ## Architecture
 
 - Responsive registration UI (four steps), server-side shared field validation, payment status recovery and receipt reference.
-- Vercel serverless API at `/api/index?op=...`.
+- Vercel serverless API at `/api/index?op=...`. Standard Checkout uses POST `?op=create-order` (with registration token and validated player fields), followed by POST `?op=verify-payment`. The order response includes `order_id`, amount in paise, and currency. Existing register/verify operations remain compatible.
 - Razorpay creates orders server-side, validates a checkout HMAC against the stored order, fetches provider payment details, and verifies amount, currency, order and captured status. Signed webhooks perform the same checks.
 - Supabase stores registrations, unique reference, hashed browser session token, order/payment IDs and status. Row-level security denies anonymous reads/writes; the backend uses a secret key.
 - The admin dashboard accepts a private bearer token (32+ characters) via HTTPS only. Lists current payment mode's registrations in pages of 100, with per-page statistics, search/filter and CSV export. Token is not stored in browser persistent storage. The local demo has a separate token.
@@ -60,7 +61,7 @@ Once deployed, configure a webhook for `payment.captured` and `order.paid`:
 ```
 https://YOUR-VERCEL-PROJECT.vercel.app/api/index?op=webhook
 ```
-Choose a unique random webhook secret and enter the exact same secret in Vercel. Verify and test it. In live mode you must configure the live webhook separately.
+Choose a unique random webhook secret and enter the exact same secret in Vercel. Test checkout can work without a webhook via signature verification and polling captured payment status; a signed webhook is mandatory for live checkout. In live mode configure the live webhook separately.
 
 Official integration guide: https://razorpay.com/docs/payments/payment-gateway/quick-integration/integration-steps/
 
@@ -74,7 +75,8 @@ Import the GitHub repository in Vercel. Keep the configured "Other"/static frame
 | SUPABASE_SECRET_KEY | Server-only secret key; use SUPABASE_SERVICE_ROLE_KEY only if using legacy key |
 | RAZORPAY_KEY_ID | Test key ID initially |
 | RAZORPAY_KEY_SECRET | Server-only test secret |
-| RAZORPAY_WEBHOOK_SECRET | Unique webhook signing secret |
+| RAZORPAY_WEBHOOK_SECRET | Unique webhook signing secret; optional in test, required in live |
+| PAYMENT_METHOD | checkout |
 | PAYMENT_MODE | test |
 | REGISTRATION_FEE_INR | 100 |
 | FORM_APPROVED | false until actual form fields and terms are approved |
@@ -120,3 +122,5 @@ The player registers before opening the hosted page, uses the same contact detai
 ### Database readiness
 
 After adding the server-only Supabase credential to Vercel and redeploying, GET `/api/index?op=health` returns only `{"ready":true}` when the database responds successfully to a minimal read, or HTTP 503 otherwise. This endpoint never exposes keys or player data; new secret keys use the apikey header only.
+
+Standard Checkout readiness: GET `/api/index?op=checkout-health` performs a cached, read-only Razorpay authentication check and returns only a boolean readiness result. No order is created by this check.

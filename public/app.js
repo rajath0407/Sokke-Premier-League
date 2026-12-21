@@ -31,22 +31,25 @@ function review(){
 async function prepare(){
  if(busy)return;busy=true;message("");$("#prepare").disabled=true;$("#prepare").textContent="Preparing payment…";
  if(!token)setToken(makeToken());
- try{payment=await api("register",{token,player:data,consent});step=payment.status==="paid"?4:3;render()}
+ try{payment=await api("create-order",{token,player:data,consent});step=payment.status==="paid"?4:3;render()}
  catch(e){message(e.message);$("#prepare").disabled=false;$("#prepare").textContent="Continue to payment →"}
  finally{busy=false}
 }
 function hostedPaymentView(){
  const submitted=payment?.submittedPaymentId;
  const url=payment?.paymentURL;
+ const retired=config.paymentMethod==="checkout"&&!url;
  content.innerHTML='<h3>Pay on Razorpay</h3><p class="form-intro">'+(config.mode==='test'?'Your test registration is saved. Complete a simulated payment, then return here with the test payment ID. No real money will be collected.':'Your registration is saved. Pay the fee on the official Razorpay page, then return here with the receipt payment ID.')+'</p><div class="payment-box"><h4>Player registration</h4><div class="amount">'+money(payment?.amount??config.amount)+'</div><p>Reference: '+escapeHTML(payment?.reference||"—")+'</p><p>'+ (submitted?"Payment ID submitted — awaiting organizer verification.":"Use the same name, phone and email on the Razorpay page so the organizer can match your payment.")+'</p></div>'
+ +(retired?'<p class="muted">This is an earlier payment-page registration. If you have already paid, submit the receipt ID below or contact the organizer. Do not pay twice.</p>'+(!submitted?'<button class="btn btn-secondary" id="restart-checkout" type="button">Start a new unpaid registration</button>':""):"")
  +(url&&!submitted?'<a class="btn btn-primary" href="'+escapeHTML(url)+'" target="_blank" rel="noopener noreferrer">'+(config.mode==="test"?"Open Razorpay test payment page":"Open Razorpay payment page")+' ↗</a>':"")
  +'<form id="hosted-payment-form" style="margin-top:20px"><div class="field"><label for="hosted-payment-id">Razorpay payment ID</label><input id="hosted-payment-id" placeholder="pay_…" required maxlength="104" value="'+escapeHTML(submitted||"")+'"><small>Enter the payment ID from your Razorpay receipt, not the URL or UPI reference. This is not payment confirmation.</small></div><div class="actions"><button class="btn btn-secondary" id="check" type="button">Check status</button><button class="btn btn-primary" type="submit">Submit payment ID →</button></div></form>';
  $("#check").onclick=checkStatus;
+ $("#restart-checkout")?.addEventListener("click",()=>{if(confirm("Start a new entry only if no payment was made on the earlier page?")){setToken(null);data={};consent=false;payment=null;step=0;render()}});
  $("#hosted-payment-form").onsubmit=async e=>{e.preventDefault();if(busy)return;busy=true;message("");try{payment=await api("submit-payment-id",{token,paymentId:$("#hosted-payment-id").value.trim()});if(payment.status==="paid")step=4;render();if(step===3)message("Payment ID saved. The organizer must match the captured "+money(payment.amount)+" payment before confirming your entry.")}catch(err){message(err.message)}finally{busy=false}};
 }
 function paymentView(){
  if(payment?.paymentMethod==="hosted_link"){hostedPaymentView();return}
- content.innerHTML='<h3>Secure payment</h3><p class="form-intro">One last step. Complete your entry payment.</p><div class="payment-box"><h4>Player registration</h4><div class="amount">'+money(payment?.amount??config.amount)+'</div><p>Reference: '+escapeHTML(payment?.reference||"—")+'</p><p>'+ (config.mode==="demo"?"Local demonstration only. No actual funds will be collected.":config.mode==="test"?"Razorpay test mode. No real funds will be collected.":"Use Razorpay Checkout to pay.")+'</p></div><p class="muted">If payment was interrupted, check its status first. Do not pay again if you have already been debited.</p><div class="actions"><button class="btn btn-secondary" id="check">Check status</button><button class="btn btn-primary" id="pay" '+(!payment?.orderId?'disabled':'')+'>'+(config.mode==="demo"?"Simulate payment":"Pay "+money(payment?.amount??config.amount))+' →</button></div>';
+ content.innerHTML='<h3>Secure payment</h3><p class="form-intro">One last step. Complete your entry payment.</p><div class="payment-box"><h4>Player registration</h4><div class="amount">'+money(payment?.amount??config.amount)+'</div><p>Reference: '+escapeHTML(payment?.reference||"—")+'</p><p>'+ (config.mode==="demo"?"Local demonstration only. No actual funds will be collected.":config.mode==="test"?"Razorpay test mode. No real funds will be collected.":"Use Razorpay Checkout to pay.")+'</p></div><p class="muted">If payment was interrupted, check its status first. Do not pay again if you have already been debited.</p><div class="actions"><button class="btn btn-secondary" id="check">Check status</button><button class="btn btn-primary" id="pay" '+(!payment?.orderId||!config.open?'disabled':'')+'>'+(config.mode==="demo"?"Simulate payment":"Pay "+money(payment?.amount??config.amount))+' →</button></div>';
  $("#check").onclick=checkStatus;$("#pay").onclick=startPayment;
 }
 async function checkStatus(){
@@ -54,22 +57,22 @@ async function checkStatus(){
  try{payment=await api("status",{token});if(payment.status==="paid"){step=4;render()}else{render();message("Payment is not confirmed yet. If you were debited, please wait and check again.")}}
  catch(e){message(e.message);$("#check").disabled=false;if($("#pay"))$("#pay").disabled=true}finally{busy=false}
 }
-let razorpayScript;
+let razorpayScript,checkoutOpen=false;
 function loadRazorpay(){if(window.Razorpay)return Promise.resolve();if(!razorpayScript)razorpayScript=new Promise((resolve,reject)=>{let s=document.createElement("script");s.src="https://checkout.razorpay.com/v1/checkout.js";s.onload=resolve;s.onerror=()=>{razorpayScript=null;reject(new Error("Payment checkout could not load. Check your connection."))};document.head.appendChild(s)});return razorpayScript}
 async function startPayment(){
- if(busy||!payment?.orderId)return;busy=true;message("");$("#pay").disabled=true;$("#check").disabled=true;
+ if(busy||checkoutOpen||!payment?.orderId)return;busy=true;message("");$("#pay").disabled=true;$("#check").disabled=true;
  try{
    payment=await api("status",{token});
    if(payment.status==="paid"){step=4;render();return}
    if(config.mode==="demo"){payment=await api("demo-pay",{token});step=4;render();return}
    if(!payment.orderId||!payment.key)throw new Error("Registration is not accepting payments.");
    await loadRazorpay();
-   const checkout=new window.Razorpay({key:payment.key,order_id:payment.orderId,amount:payment.amount,currency:"INR",name:"Sokke Premier League",description:"Season 4 · 2027 · Player registration",prefill:{name:data.fullName||"",contact:data.phone||"",email:data.email||""},theme:{color:"#1c3426"},handler:async result=>{
-      busy=true;try{payment={...payment,...await api("verify",{token,...result})};if(payment.status==="paid"){step=4;render()}else{render();message("Payment submitted; confirmation pending. Use Check status.")}}catch(e){render();message("Payment verification is pending. Check status before retrying.")}finally{busy=false}
-   },modal:{ondismiss:()=>{busy=false;render();message("Checkout closed. Check payment status before retrying.")}}});
-   checkout.on("payment.failed",()=>{busy=false;render();message("Payment did not complete. Check status before retrying.")});
-   checkout.open();return;
- }catch(e){render();message(e.message)}finally{busy=false}
+   const checkout=new window.Razorpay({key:payment.key,order_id:payment.orderId,amount:payment.amount,currency:payment.currency||"INR",name:"Sokke Premier League",description:"Season 4 · 2027 · Player registration",prefill:{name:data.fullName||"",contact:data.phone||"",email:data.email||""},theme:{color:"#1c3426"},handler:async result=>{
+      checkoutOpen=false;busy=true;try{payment={...payment,...await api("verify-payment",{token,razorpay_order_id:result.razorpay_order_id,razorpay_payment_id:result.razorpay_payment_id,razorpay_signature:result.razorpay_signature})};if(payment.status==="paid"){step=4;render()}else{render();message("Payment submitted; confirmation pending. Use Check status.")}}catch(e){render();message("Payment verification is pending. Check status before retrying.")}finally{busy=false}
+   },modal:{ondismiss:()=>{checkoutOpen=false;busy=false;render();message("Checkout closed. Check payment status before retrying.")}}});
+   checkout.on("payment.failed",()=>{message("Payment did not complete. Close the checkout and check status before retrying.")});
+   checkoutOpen=true;checkout.open();return;
+ }catch(e){checkoutOpen=false;render();message(e.message)}finally{busy=false}
 }
 function receipt(){
  content.innerHTML='<div class="receipt"><div class="success-icon">✓</div><h3>'+(config.mode==="demo"?"Demo registration complete":config.mode==="test"?"Test registration complete":"You’re registered!")+'</h3><p class="form-intro">'+(config.mode==="live"?"Your payment has been verified. Keep this reference for tournament coordination.":"This is a simulation or test. No real registration payment was collected.")+'</p><div class="receipt-code">'+escapeHTML(payment.reference)+'</div><p><strong>'+money(payment.amount)+'</strong> · '+(config.mode==="demo"?"Simulated payment":"Payment verified")+'</p><p class="muted">Payment ID: '+escapeHTML(payment.paymentId||"—")+'</p><div class="actions"><button class="btn btn-secondary" id="receipt">Download receipt</button><button class="btn btn-primary" id="new">New registration</button></div></div>';
