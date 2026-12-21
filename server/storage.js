@@ -15,7 +15,9 @@ export function createStore(env, fetcher=fetch){
     async failCreate(id){return request("registrations?id=eq."+id+"&payment_status=eq.creating",{method:"PATCH",body:{payment_status:"order_error"}})},
     async retryCreate(id){return (await request("registrations?id=eq."+id+"&payment_status=eq.order_error",{method:"PATCH",body:{payment_status:"creating"}}))[0]},
     async markPaid(row,payment){return (await request("registrations?id=eq."+row.id+"&payment_status=neq.paid&order_id=eq."+encodeURIComponent(payment.order_id),{method:"PATCH",body:{payment_status:"paid",payment_id:payment.id,paid_at:new Date().toISOString()}}))[0]||await this.getByOrder(payment.order_id)},
-    async list(offset=0,mode){return request("registrations?select=id,reference,player,amount_paise,payment_status,payment_id,created_at,paid_at&payment_mode=eq."+encodeURIComponent(mode)+"&order=created_at.desc&limit=100&offset="+offset)}
+    async submitHostedPayment(row,paymentId){return (await request("registrations?id=eq."+row.id+"&payment_method=eq.hosted_link&payment_status=eq.pending",{method:"PATCH",body:{submitted_payment_id:paymentId}}))[0]},
+    async confirmHostedPayment(id,paymentId,mode){const now=new Date().toISOString();return (await request("registrations?id=eq."+id+"&payment_method=eq.hosted_link&payment_mode=eq."+encodeURIComponent(mode)+"&payment_status=eq.pending&submitted_payment_id=eq."+encodeURIComponent(paymentId),{method:"PATCH",body:{payment_status:"paid",payment_id:paymentId,paid_at:now,manual_reviewed_at:now}}))[0]},
+    async list(offset=0,mode){return request("registrations?select=id,reference,player,amount_paise,payment_status,payment_method,payment_id,submitted_payment_id,manual_reviewed_at,created_at,paid_at&payment_mode=eq."+encodeURIComponent(mode)+"&order=created_at.desc&limit=100&offset="+offset)}
   }
 }
 export function memoryStore(){
@@ -28,6 +30,8 @@ export function memoryStore(){
     async failCreate(id){let row=rows.get(id);if(row?.payment_status==="creating")row.payment_status="order_error"},
     async retryCreate(id){let row=rows.get(id);if(row?.payment_status!=="order_error")return null;row.payment_status="creating";return row},
     async markPaid(row,payment){if(row.payment_status!=="paid")Object.assign(row,{payment_status:"paid",payment_id:payment.id,paid_at:new Date().toISOString()});return row},
+    async submitHostedPayment(row,paymentId){if(row.payment_status!=="pending"||row.payment_method!=="hosted_link")return null;if([...rows.values()].some(x=>x.id!==row.id&&(x.submitted_payment_id===paymentId||x.payment_id===paymentId)))throw Object.assign(new Error("Duplicate payment"),{status:409});row.submitted_payment_id=paymentId;return row},
+    async confirmHostedPayment(id,paymentId,mode){const row=rows.get(id);if(!row||row.payment_method!=="hosted_link"||row.payment_mode!==mode||row.payment_status!=="pending"||row.submitted_payment_id!==paymentId)return null;if([...rows.values()].some(x=>x.id!==row.id&&x.payment_id===paymentId))throw Object.assign(new Error("Duplicate payment"),{status:409});const now=new Date().toISOString();Object.assign(row,{payment_status:"paid",payment_id:paymentId,paid_at:now,manual_reviewed_at:now});return row},
     async list(offset=0,mode){return [...rows.values()].filter(row=>row.payment_mode===mode).reverse().slice(offset,offset+100).map(({token_hash,order_id,...row})=>row)}
   }
 }

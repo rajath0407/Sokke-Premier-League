@@ -12,16 +12,23 @@ async function body(req) {
   const text=await req.text(); if(text.length>25000)throw Object.assign(new Error("Request too large"),{clientError:413});
   try{return JSON.parse(text)}catch{throw Object.assign(new Error("Invalid JSON"),{clientError:400})}
 }
-function publicRow(row){return {reference:row.reference,status:row.payment_status,amount:row.amount_paise,paymentId:row.payment_id||null,paidAt:row.paid_at||null}}
+function publicRow(row){return {reference:row.reference,status:row.payment_status,amount:row.amount_paise,paymentMethod:row.payment_method||"checkout",submittedPaymentId:row.submitted_payment_id||null,paymentId:row.payment_id||null,paidAt:row.paid_at||null}}
 export function createHandler(env=process.env, overrides={}){
   const demo=env.SPL_LOCAL_DEMO==="1"&&!env.VERCEL;
   const amount=parseFee(env.REGISTRATION_FEE_INR||"150");
   const mode=demo?"demo":env.PAYMENT_MODE==="live"?"live":"test";
-  const configReady=Boolean(env.SUPABASE_URL&&(env.SUPABASE_SECRET_KEY||env.SUPABASE_SERVICE_ROLE_KEY)&&env.RAZORPAY_KEY_ID?.startsWith(mode==="live"?"rzp_live_":"rzp_test_")&&env.RAZORPAY_KEY_SECRET&&env.RAZORPAY_WEBHOOK_SECRET&&parseFee(env.REGISTRATION_FEE_INR));
+  const databaseReady=Boolean(env.SUPABASE_URL&&(env.SUPABASE_SECRET_KEY||env.SUPABASE_SERVICE_ROLE_KEY));
+  const checkoutReady=Boolean(databaseReady&&env.RAZORPAY_KEY_ID?.startsWith(mode==="live"?"rzp_live_":"rzp_test_")&&env.RAZORPAY_KEY_SECRET&&env.RAZORPAY_WEBHOOK_SECRET&&parseFee(env.REGISTRATION_FEE_INR));
+  const method=!demo&&env.PAYMENT_METHOD==="hosted_link"?"hosted_link":"checkout";
+  const hostedURL=/^https:\/\/rzp\.io\/rzp\/[A-Za-z0-9]+$/.test(env.HOSTED_PAYMENT_URL||"")?env.HOSTED_PAYMENT_URL:null;
+  const hostedReady=Boolean(databaseReady&&typeof env.ADMIN_TOKEN==="string"&&env.ADMIN_TOKEN.length>=32&&mode==="live"&&hostedURL&&env.PAYMENT_LINK_APPROVED==="true"&&parseFee(env.REGISTRATION_FEE_INR));
+  const configReady=method==="hosted_link"?hostedReady:checkoutReady;
   const open=demo||(env.FORM_APPROVED==="true"&&env.REGISTRATION_OPEN==="true"&&configReady);
   const store=overrides.store||(demo?memoryStore():createStore(env));
   const razorpay=overrides.razorpay||createRazorpayClient(env);
   const find=async token=>{const row=tokenOK(token)?await store.getByToken(sha256(token)):null;return row?.payment_mode===mode?row:null};
+  const responseFor=row=>({...publicRow(row),mode,...(row.payment_method==="hosted_link"&&row.payment_status!=="paid"&&open&&method==="hosted_link"&&!row.submitted_payment_id?{paymentURL:hostedURL}:{}),...(row.order_id&&row.payment_status!=="paid"&&open?{orderId:row.order_id,key:demo?null:env.RAZORPAY_KEY_ID}:{})});
+  function authorizedAdmin(req){const admin=demo?"demo-admin":env.ADMIN_TOKEN;return Boolean(admin&&(demo||admin.length>=32)&&secureEqual(req.headers.get("authorization"),"Bearer "+admin));}
   async function mark(row,payment){
     if(!validCapture(payment,row))return null;
     return await store.markPaid(row,payment)
@@ -35,7 +42,7 @@ export function createHandler(env=process.env, overrides={}){
   return async function handle(req){
     const u=new URL(req.url),op=u.searchParams.get("op")||"config";
     try{
-      if(op==="config"&&req.method==="GET")return json({open,mode,amount,organizerEmail:env.ORGANIZER_EMAIL||"",formApproved:demo?false:env.FORM_APPROVED==="true"});
+      if(op==="config"&&req.method==="GET")return json({open,mode,amount,paymentMethod:method,paymentLinkConfigured:Boolean(hostedURL),organizerEmail:env.ORGANIZER_EMAIL||"",formApproved:demo?false:env.FORM_APPROVED==="true"});
       if(op==="register"&&req.method==="POST"){
         if(!open)return fail("Registration is not open yet.",503);
         const b=await body(req);
@@ -45,11 +52,12 @@ export function createHandler(env=process.env, overrides={}){
         let row=await find(b.token),claimed=false;
         if(row){if(JSON.stringify(row.player)!==JSON.stringify(values)&&Object.keys(values).some(k=>row.player[k]!==values[k]))return fail("This registration already exists with different details.",409);}
         else {
-          const id=randomUUID();row=await store.create({id,reference:reference(id),token_hash:sha256(b.token),player:values,consent:true,amount_paise:amount,payment_mode:mode,payment_status:"creating",created_at:new Date().toISOString()});
+          const id=randomUUID();row=await store.create({id,reference:reference(id),token_hash:sha256(b.token),player:values,consent:true,amount_paise:amount,payment_mode:mode,payment_method:method,payment_status:method==="hosted_link"?"pending":"creating",created_at:new Date().toISOString()});
           claimed=Boolean(row);row=row||await find(b.token);
         }
         if(!row)return fail("Please try again.",503);
-        if(row.payment_status==="paid")return json({...publicRow(row),mode});
+        if(row.payment_status==="paid")return json(responseFor(row));
+        if(row.payment_method==="hosted_link")return json(responseFor(row));
         if(row.order_id)return json({...publicRow(row),orderId:row.order_id,key:demo?null:env.RAZORPAY_KEY_ID,mode});
         if(!claimed&&row.payment_status==="order_error"){const retried=await store.retryCreate(row.id);claimed=Boolean(retried);if(retried)row=retried}
         if(!claimed)return fail("Your payment order is being prepared. Wait a few seconds and try again.",409);
@@ -71,14 +79,30 @@ export function createHandler(env=process.env, overrides={}){
       }
       if(op==="status"&&req.method==="POST"){
         const b=await body(req),row=await find(b?.token);if(!row)return fail("Registration not found.",404);
-        const current=await refresh(row);return json({...publicRow(current),mode,...(current.order_id&&current.payment_status!=="paid"&&open?{orderId:current.order_id,key:demo?null:env.RAZORPAY_KEY_ID}:{})});
+        const current=await refresh(row);return json(responseFor(current));
+      }
+      if(op==="submit-payment-id"&&req.method==="POST"&&!demo){
+        const b=await body(req),row=await find(b?.token);
+        if(!row||row.payment_method!=="hosted_link")return fail("Registration not found.",404);
+        if(row.payment_status==="paid")return json(responseFor(row));
+        if(!validProviderId(b.paymentId,"pay"))return fail("Enter the Razorpay payment ID beginning with pay_.");
+        try {const updated=await store.submitHostedPayment(row,b.paymentId);if(!updated)return fail("Unable to update payment reference.",409);return json(responseFor(updated));}
+        catch(e){if(e.status===409)return fail("This payment ID is already associated with another registration.",409);throw e}
+      }
+      if(op==="admin-confirm-hosted"&&req.method==="POST"&&!demo){
+        if(!authorizedAdmin(req))return fail("Organizer access denied.",401);
+        if(!databaseReady)return fail("Database is not configured.",503);
+        const b=await body(req);
+        if(!b||typeof b.id!=="string"||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(b.id)||!validProviderId(b.paymentId,"pay")||b.confirmed!==true)return fail("Confirm the matching captured payment in Razorpay before continuing.");
+        try{const row=await store.confirmHostedPayment(b.id,b.paymentId,mode);if(!row)return fail("Claim is no longer pending or the payment ID has changed.",409);return json(publicRow(row));}
+        catch(e){if(e.status===409)return fail("Payment ID already used by another registration.",409);throw e}
       }
       if(op==="demo-pay"&&req.method==="POST"&&demo){
         const b=await body(req),row=await find(b?.token);if(!row?.order_id)return fail("Registration not found.",404);
         return json(publicRow(await store.markPaid(row,{id:"pay_demo"+row.id.replaceAll("-",""),order_id:row.order_id})));
       }
       if(op==="webhook"&&req.method==="POST"&&!demo){
-        if(!configReady)return fail("Webhook unavailable",503);
+        if(!checkoutReady)return fail("Webhook unavailable",503);
         const raw=await req.text();if(raw.length>100000||!secureEqual(hmac(env.RAZORPAY_WEBHOOK_SECRET,raw),req.headers.get("x-razorpay-signature")))return fail("Invalid signature",401);
         const event=JSON.parse(raw);if(!["payment.captured","order.paid"].includes(event.event))return json({received:true});
         const payload=event.payload?.payment?.entity;
@@ -97,7 +121,7 @@ export function createHandler(env=process.env, overrides={}){
         const admin=demo?"demo-admin":env.ADMIN_TOKEN;
         if(!admin||(!demo&&admin.length<32))return fail("Organizer dashboard is not configured.",503);
         if(!secureEqual(req.headers.get("authorization"),"Bearer "+admin))return fail("Organizer access denied.",401);
-        if(!demo&&!configReady)return fail("Database is not configured.",503);
+        if(!demo&&!databaseReady)return fail("Database is not configured.",503);
         const offset=Number(u.searchParams.get("offset")||0);if(!Number.isInteger(offset)||offset<0||offset>100000)return fail("Invalid pagination.");
         const rows=await store.list(offset,mode);return json({rows,hasMore:rows.length===100});
       }

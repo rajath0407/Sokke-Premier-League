@@ -110,3 +110,9 @@ Redeploy after configuring variables. Test all flows using Razorpay test keys; t
 - `supabase/001_registrations.sql`: database schema
 - `vercel.json`, `.env.example`: deployment configuration
 - `tests/registration.test.js`: local and mocked backend tests
+
+## Reusable Razorpay Payment Page (optional)
+
+The website can use a reusable organizer-approved Razorpay Payment Page instead of creating individual Checkout orders. Before enabling it, run `supabase/002_hosted_payment_page.sql` after the initial migration. Set `PAYMENT_METHOD=hosted_link`, `HOSTED_PAYMENT_URL` to the approved HTTPS Razorpay short URL, and `PAYMENT_LINK_APPROVED=true` only after checking that the page is active, reusable, belongs to the tournament merchant account and collects the confirmed ₹150 fee. Set `PAYMENT_MODE=live` only when ready to collect real payments, and configure `SUPABASE_SECRET_KEY` (or legacy service-role key) plus `ADMIN_TOKEN`. The same `FORM_APPROVED` and `REGISTRATION_OPEN` gates remain mandatory.
+
+The player registers before opening the hosted page, uses the same contact details and enters the actual Razorpay receipt Payment ID (`pay_...`) afterward. The claim stays pending. The organizer independently checks that payment in Razorpay Dashboard for the exact ID, ₹150 captured amount, correct tournament page, matching player/contact or reference, and no refund/prior use, before manually confirming it. The paid receipt is issued only after the review. A reusable page does not provide a per-registration Checkout order or automatic verification by this integration; payment-page IDs, UPI references and URLs are not payment IDs. Use the original Checkout integration for automatic per-order verification and webhooks.

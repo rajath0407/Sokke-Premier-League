@@ -26,3 +26,23 @@ test("server-created amount, signature validation, capture checks, webhook and a
  assert.equal((await call(h,"verify",payload))[1].status,"paid");assert.equal((await call(h,"status",{token:"b".repeat(64)}))[0],404);
  const [,adm]=await call(h,"admin",undefined,{Authorization:"Bearer "+env.ADMIN_TOKEN});assert.equal(adm.rows[0].payment_status,"paid");assert.equal(adm.rows[0].token_hash,undefined);
 });
+test("hosted payment page requires proper setup and manual reconciliation, not a self-reported ID",async()=>{
+ const hosted={...env,PAYMENT_MODE:"live",PAYMENT_METHOD:"hosted_link",HOSTED_PAYMENT_URL:"https://rzp.io/rzp/example",PAYMENT_LINK_APPROVED:"true",RAZORPAY_KEY_ID:"",RAZORPAY_KEY_SECRET:"",RAZORPAY_WEBHOOK_SECRET:""};
+ const closed=createHandler({...hosted,FORM_APPROVED:"false"},{store:memoryStore()});
+ assert.equal((await call(closed,"config"))[1].open,false);
+ assert.equal((await call(closed,"register",{token,player:sample,consent:true}))[0],503);
+ assert.equal((await call(createHandler({...hosted,HOSTED_PAYMENT_URL:"https://untrusted.example/payment"},{store:memoryStore()}),"config"))[1].open,false);
+ const h=createHandler(hosted,{store:memoryStore(),razorpay:async()=>{throw Error("Hosted page must not create a checkout order")}});
+ const [s,p]=await call(h,"register",{token,player:sample,consent:true});assert.equal(s,200);assert.equal(p.paymentURL,hosted.HOSTED_PAYMENT_URL);assert.equal(p.status,"pending");assert.equal(p.orderId,undefined);
+ assert.equal((await call(h,"submit-payment-id",{token,paymentId:"https://rzp.io/rzp/example"}))[0],400);
+ const [sub,claim]=await call(h,"submit-payment-id",{token,paymentId:"pay_claim"});assert.equal(sub,200);assert.equal(claim.status,"pending");assert.equal(claim.submittedPaymentId,"pay_claim");assert.equal(claim.paymentId,null);assert.equal(claim.paymentURL,undefined);
+ const [,list]=await call(h,"admin",undefined,{Authorization:"Bearer "+hosted.ADMIN_TOKEN});
+ const id=list.rows[0].id;
+ assert.equal((await call(h,"admin-confirm-hosted",{id,paymentId:"pay_claim",confirmed:true}))[0],401);
+ const adm={Authorization:"Bearer "+hosted.ADMIN_TOKEN};
+ assert.equal((await call(h,"admin-confirm-hosted",{id,paymentId:"pay_wrong",confirmed:true},adm))[0],409);
+ assert.equal((await call(h,"admin-confirm-hosted",{id,paymentId:"pay_claim",confirmed:false},adm))[0],400);
+ const [second]=await call(h,"register",{token:"b".repeat(64),player:sample,consent:true});assert.equal(second,200);
+ assert.equal((await call(h,"submit-payment-id",{token:"b".repeat(64),paymentId:"pay_claim"}))[0],409);
+ const [confirmed,paid]=await call(h,"admin-confirm-hosted",{id,paymentId:"pay_claim",confirmed:true},adm);assert.equal(confirmed,200);assert.equal(paid.status,"paid");assert.equal(paid.paymentId,"pay_claim");
+});
