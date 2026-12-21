@@ -27,7 +27,7 @@ test("server-created amount, signature validation, capture checks, webhook and a
  const [,adm]=await call(h,"admin",undefined,{Authorization:"Bearer "+env.ADMIN_TOKEN});assert.equal(adm.rows[0].payment_status,"paid");assert.equal(adm.rows[0].token_hash,undefined);
 });
 test("hosted payment page requires proper setup and manual reconciliation, not a self-reported ID",async()=>{
- const hosted={...env,PAYMENT_MODE:"live",PAYMENT_METHOD:"hosted_link",HOSTED_PAYMENT_URL:"https://rzp.io/rzp/example",PAYMENT_LINK_APPROVED:"true",RAZORPAY_KEY_ID:"",RAZORPAY_KEY_SECRET:"",RAZORPAY_WEBHOOK_SECRET:""};
+ const hosted={...env,PAYMENT_MODE:"live",PAYMENT_LINK_MODE:"live",PAYMENT_METHOD:"hosted_link",HOSTED_PAYMENT_URL:"https://rzp.io/rzp/example",PAYMENT_LINK_APPROVED:"true",RAZORPAY_KEY_ID:"",RAZORPAY_KEY_SECRET:"",RAZORPAY_WEBHOOK_SECRET:""};
  const closed=createHandler({...hosted,FORM_APPROVED:"false"},{store:memoryStore()});
  assert.equal((await call(closed,"config"))[1].open,false);
  assert.equal((await call(closed,"register",{token,player:sample,consent:true}))[0],503);
@@ -48,7 +48,7 @@ test("hosted payment page requires proper setup and manual reconciliation, not a
 });
 
 test("new fee defaults to 100 rupees and unapproved hosted page never opens",async()=>{
- const base={...env,PAYMENT_MODE:"live",PAYMENT_METHOD:"hosted_link",HOSTED_PAYMENT_URL:"https://rzp.io/rzp/example",PAYMENT_LINK_APPROVED:"false"};
+ const base={...env,PAYMENT_MODE:"live",PAYMENT_LINK_MODE:"live",PAYMENT_METHOD:"hosted_link",HOSTED_PAYMENT_URL:"https://rzp.io/rzp/example",PAYMENT_LINK_APPROVED:"false"};
  const h=createHandler(base,{store:memoryStore()});
  const [,config]=await call(h,"config"); assert.equal(config.amount,10000);assert.equal(config.paymentLinkApproved,false);assert.equal(config.open,false);
  assert.equal((await call(h,"register",{token,player:sample,consent:true}))[0],503);
@@ -77,4 +77,14 @@ test("Supabase server credentials use correct headers and health exposes no reco
  const [badCode,bad]=await call(createHandler(env,{store:{healthCheck:async()=>{throw Error("private error")}}}),"health");
  assert.equal(badCode,503);assert.deepEqual(bad,{ready:false});
  assert.equal((await call(createHandler({...env,SUPABASE_SECRET_KEY:""}),"health"))[0],503);
+});
+
+test("hosted test mode is isolated and a test URL cannot be approved for live mode",async()=>{
+ const hosted={...env,PAYMENT_MODE:"test",PAYMENT_LINK_MODE:"test",PAYMENT_METHOD:"hosted_link",HOSTED_PAYMENT_URL:"https://rzp.io/rzp/example",PAYMENT_LINK_APPROVED:"true"};
+ const store=memoryStore();
+ const h=createHandler(hosted,{store});const [,cfg]=await call(h,"config");assert.equal(cfg.open,true);assert.equal(cfg.mode,"test");
+ const [s,p]=await call(h,"register",{token,player:sample,consent:true});assert.equal(s,200);assert.equal(p.mode,"test");assert.equal(p.paymentURL,hosted.HOSTED_PAYMENT_URL);
+ const live=createHandler({...hosted,PAYMENT_MODE:"live"},{store});assert.equal((await call(live,"config"))[1].open,false);
+ assert.equal((await call(live,"status",{token}))[0],404);
+ const [,admin]=await call(h,"admin",undefined,{Authorization:"Bearer "+hosted.ADMIN_TOKEN});assert.equal(admin.mode,"test");assert.equal(admin.rows.length,1);
 });

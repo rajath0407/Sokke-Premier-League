@@ -21,7 +21,7 @@ export function createHandler(env=process.env, overrides={}){
   const checkoutReady=Boolean(databaseReady&&env.RAZORPAY_KEY_ID?.startsWith(mode==="live"?"rzp_live_":"rzp_test_")&&env.RAZORPAY_KEY_SECRET&&env.RAZORPAY_WEBHOOK_SECRET&&parseFee(env.REGISTRATION_FEE_INR));
   const method=!demo&&env.PAYMENT_METHOD==="hosted_link"?"hosted_link":"checkout";
   const hostedURL=/^https:\/\/rzp\.io\/rzp\/[A-Za-z0-9]+$/.test(env.HOSTED_PAYMENT_URL||"")?env.HOSTED_PAYMENT_URL:null;
-  const hostedReady=Boolean(databaseReady&&typeof env.ADMIN_TOKEN==="string"&&env.ADMIN_TOKEN.length>=32&&mode==="live"&&hostedURL&&env.PAYMENT_LINK_APPROVED==="true"&&parseFee(env.REGISTRATION_FEE_INR));
+  const hostedReady=Boolean(databaseReady&&typeof env.ADMIN_TOKEN==="string"&&env.ADMIN_TOKEN.length>=32&&["test","live"].includes(mode)&&env.PAYMENT_LINK_MODE===mode&&hostedURL&&env.PAYMENT_LINK_APPROVED==="true"&&parseFee(env.REGISTRATION_FEE_INR));
   const configReady=method==="hosted_link"?hostedReady:checkoutReady;
   const open=demo||(env.FORM_APPROVED==="true"&&env.REGISTRATION_OPEN==="true"&&configReady);
   const store=overrides.store||(demo?memoryStore():createStore(env));
@@ -51,7 +51,7 @@ export function createHandler(env=process.env, overrides={}){
     const u=new URL(req.url),op=u.searchParams.get("op")||"config";
     try{
       if(op==="health"&&req.method==="GET"){const ready=await databaseHealth();return json({ready},ready?200:503)}
-      if(op==="config"&&req.method==="GET")return json({open,mode,amount,paymentMethod:method,paymentLinkConfigured:Boolean(hostedURL),paymentLinkApproved:env.PAYMENT_LINK_APPROVED==="true",organizerEmail:env.ORGANIZER_EMAIL||"",formApproved:demo?false:env.FORM_APPROVED==="true"});
+      if(op==="config"&&req.method==="GET")return json({open,mode,amount,paymentMethod:method,paymentLinkConfigured:Boolean(hostedURL),paymentLinkApproved:env.PAYMENT_LINK_APPROVED==="true"&&env.PAYMENT_LINK_MODE===mode,organizerEmail:env.ORGANIZER_EMAIL||"",formApproved:demo?false:env.FORM_APPROVED==="true"});
       if(op==="register"&&req.method==="POST"){
         if(!open)return fail("Registration is not open yet.",503);
         const b=await body(req);
@@ -132,7 +132,7 @@ export function createHandler(env=process.env, overrides={}){
         if(!secureEqual(req.headers.get("authorization"),"Bearer "+admin))return fail("Organizer access denied.",401);
         if(!demo&&!databaseReady)return fail("Database is not configured.",503);
         const offset=Number(u.searchParams.get("offset")||0);if(!Number.isInteger(offset)||offset<0||offset>100000)return fail("Invalid pagination.");
-        const rows=await store.list(offset,mode);return json({rows,hasMore:rows.length===100});
+        const rows=await store.list(offset,mode);return json({rows,mode,hasMore:rows.length===100});
       }
       return fail("Not found.",404);
     }catch(error){if(error.clientError)return fail(error.message,error.clientError);console.error("SPL API request failed:",error.name||"Error",error.status||"");return fail("Something went wrong. Please retry or contact the organizer.",503)}
