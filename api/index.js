@@ -15,7 +15,7 @@ async function body(req) {
 function publicRow(row){return {reference:row.reference,status:row.payment_status,amount:row.amount_paise,paymentMethod:row.payment_method||"checkout",submittedPaymentId:row.submitted_payment_id||null,paymentId:row.payment_id||null,paidAt:row.paid_at||null}}
 export function createHandler(env=process.env, overrides={}){
   const demo=env.SPL_LOCAL_DEMO==="1"&&!env.VERCEL;
-  const amount=parseFee(env.REGISTRATION_FEE_INR||"150");
+  const amount=parseFee(env.REGISTRATION_FEE_INR||"100");
   const mode=demo?"demo":env.PAYMENT_MODE==="live"?"live":"test";
   const databaseReady=Boolean(env.SUPABASE_URL&&(env.SUPABASE_SECRET_KEY||env.SUPABASE_SERVICE_ROLE_KEY));
   const checkoutReady=Boolean(databaseReady&&env.RAZORPAY_KEY_ID?.startsWith(mode==="live"?"rzp_live_":"rzp_test_")&&env.RAZORPAY_KEY_SECRET&&env.RAZORPAY_WEBHOOK_SECRET&&parseFee(env.REGISTRATION_FEE_INR));
@@ -27,7 +27,7 @@ export function createHandler(env=process.env, overrides={}){
   const store=overrides.store||(demo?memoryStore():createStore(env));
   const razorpay=overrides.razorpay||createRazorpayClient(env);
   const find=async token=>{const row=tokenOK(token)?await store.getByToken(sha256(token)):null;return row?.payment_mode===mode?row:null};
-  const responseFor=row=>({...publicRow(row),mode,...(row.payment_method==="hosted_link"&&row.payment_status!=="paid"&&open&&method==="hosted_link"&&!row.submitted_payment_id?{paymentURL:hostedURL}:{}),...(row.order_id&&row.payment_status!=="paid"&&open?{orderId:row.order_id,key:demo?null:env.RAZORPAY_KEY_ID}:{})});
+  const responseFor=row=>({...publicRow(row),mode,...(row.payment_method==="hosted_link"&&row.payment_status!=="paid"&&open&&method==="hosted_link"&&row.amount_paise===amount&&!row.submitted_payment_id?{paymentURL:hostedURL}:{}),...(row.order_id&&row.payment_status!=="paid"&&open?{orderId:row.order_id,key:demo?null:env.RAZORPAY_KEY_ID}:{})});
   function authorizedAdmin(req){const admin=demo?"demo-admin":env.ADMIN_TOKEN;return Boolean(admin&&(demo||admin.length>=32)&&secureEqual(req.headers.get("authorization"),"Bearer "+admin));}
   async function mark(row,payment){
     if(!validCapture(payment,row))return null;
@@ -42,7 +42,7 @@ export function createHandler(env=process.env, overrides={}){
   return async function handle(req){
     const u=new URL(req.url),op=u.searchParams.get("op")||"config";
     try{
-      if(op==="config"&&req.method==="GET")return json({open,mode,amount,paymentMethod:method,paymentLinkConfigured:Boolean(hostedURL),organizerEmail:env.ORGANIZER_EMAIL||"",formApproved:demo?false:env.FORM_APPROVED==="true"});
+      if(op==="config"&&req.method==="GET")return json({open,mode,amount,paymentMethod:method,paymentLinkConfigured:Boolean(hostedURL),paymentLinkApproved:env.PAYMENT_LINK_APPROVED==="true",organizerEmail:env.ORGANIZER_EMAIL||"",formApproved:demo?false:env.FORM_APPROVED==="true"});
       if(op==="register"&&req.method==="POST"){
         if(!open)return fail("Registration is not open yet.",503);
         const b=await body(req);

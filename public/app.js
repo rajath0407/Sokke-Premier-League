@@ -42,7 +42,7 @@ function hostedPaymentView(){
  +(url&&!submitted?'<a class="btn btn-primary" href="'+escapeHTML(url)+'" target="_blank" rel="noopener noreferrer">Open Razorpay payment page ↗</a>':"")
  +'<form id="hosted-payment-form" style="margin-top:20px"><div class="field"><label for="hosted-payment-id">Razorpay payment ID</label><input id="hosted-payment-id" placeholder="pay_…" required maxlength="104" value="'+escapeHTML(submitted||"")+'"><small>Enter the payment ID from your Razorpay receipt, not the URL or UPI reference. This is not payment confirmation.</small></div><div class="actions"><button class="btn btn-secondary" id="check" type="button">Check status</button><button class="btn btn-primary" type="submit">Submit payment ID →</button></div></form>';
  $("#check").onclick=checkStatus;
- $("#hosted-payment-form").onsubmit=async e=>{e.preventDefault();if(busy)return;busy=true;message("");try{payment=await api("submit-payment-id",{token,paymentId:$("#hosted-payment-id").value.trim()});if(payment.status==="paid")step=4;render();if(step===3)message("Payment ID saved. The organizer must match the captured ₹150 payment before confirming your entry.")}catch(err){message(err.message)}finally{busy=false}};
+ $("#hosted-payment-form").onsubmit=async e=>{e.preventDefault();if(busy)return;busy=true;message("");try{payment=await api("submit-payment-id",{token,paymentId:$("#hosted-payment-id").value.trim()});if(payment.status==="paid")step=4;render();if(step===3)message("Payment ID saved. The organizer must match the captured "+money(payment.amount)+" payment before confirming your entry.")}catch(err){message(err.message)}finally{busy=false}};
 }
 function paymentView(){
  if(payment?.paymentMethod==="hosted_link"){hostedPaymentView();return}
@@ -51,7 +51,7 @@ function paymentView(){
 }
 async function checkStatus(){
  if(busy)return;busy=true;message("");$("#check").disabled=true;if($("#pay"))$("#pay").disabled=true;
- try{payment={...payment,...await api("status",{token})};if(payment.status==="paid"){step=4;render()}else{render();message("Payment is not confirmed yet. If you were debited, please wait and check again.")}}
+ try{payment=await api("status",{token});if(payment.status==="paid"){step=4;render()}else{render();message("Payment is not confirmed yet. If you were debited, please wait and check again.")}}
  catch(e){message(e.message);$("#check").disabled=false;if($("#pay"))$("#pay").disabled=true}finally{busy=false}
 }
 let razorpayScript;
@@ -59,7 +59,7 @@ function loadRazorpay(){if(window.Razorpay)return Promise.resolve();if(!razorpay
 async function startPayment(){
  if(busy||!payment?.orderId)return;busy=true;message("");$("#pay").disabled=true;$("#check").disabled=true;
  try{
-   payment={...payment,...await api("status",{token})};
+   payment=await api("status",{token});
    if(payment.status==="paid"){step=4;render();return}
    if(config.mode==="demo"){payment=await api("demo-pay",{token});step=4;render();return}
    if(!payment.orderId||!payment.key)throw new Error("Registration is not accepting payments.");
@@ -78,7 +78,7 @@ function receipt(){
 }
 function render(){message("");renderStepper();if(step<2)groupForm();else if(step===2)review();else if(step===3)paymentView();else receipt()}
 async function init(){
- try{config=await api("config");$("#fee").textContent=money(config.amount);$("#availability").textContent=config.mode==="demo"?"Local demo":config.open?(config.mode==="test"?"Test registration open":"Registration open"):"Registration not open";const n=$("#modeNotice");if(config.mode==="demo"){n.hidden=false;n.textContent="Demo only — provisional form fields, ₹150 sample flow; no real payment or cloud storage."}else if(!config.open){n.hidden=false;n.textContent=config.paymentMethod==="hosted_link"&&config.paymentLinkConfigured?"Razorpay payment page configured. Registration is closed until the organizer confirms the form and database settings.":"Registration is currently closed while the organizer confirms the form and payment settings."}else if(config.mode==="test"){n.hidden=false;n.textContent="Test mode — no real payment will be collected."}
+ try{config=await api("config");$("#fee").textContent=money(config.amount);$("#availability").textContent=config.mode==="demo"?"Local demo":config.open?(config.mode==="test"?"Test registration open":"Registration open"):"Registration not open";const n=$("#modeNotice");if(config.mode==="demo"){n.hidden=false;n.textContent="Demo only — provisional form fields, "+money(config.amount)+" sample flow; no real payment or cloud storage."}else if(!config.open){n.hidden=false;n.textContent=config.paymentMethod==="hosted_link"&&config.paymentLinkConfigured?(config.paymentLinkApproved?"Razorpay payment page configured. Registration is closed until the organizer confirms the form and database settings.":"Registration is closed until the organizer confirms the Razorpay page charges "+money(config.amount)+"."):"Registration is currently closed while the organizer confirms the form and payment settings."}else if(config.mode==="test"){n.hidden=false;n.textContent="Test mode — no real payment will be collected."}
  if(config.organizerEmail){const faq=document.querySelector(".faq-list");let p=document.createElement("p");p.className="muted";let a=document.createElement("a");a.href="mailto:"+config.organizerEmail;a.textContent=config.organizerEmail;p.append("Organizer contact: ",a);faq.append(p)}
  if(token){try{payment=await api("status",{token});if(payment.status==="paid")step=4;else if(payment.orderId||payment.paymentMethod==="hosted_link")step=3}catch(e){if(e.status===404)setToken(null);else message("Unable to restore previous registration. Check again before paying.")}}
  render()

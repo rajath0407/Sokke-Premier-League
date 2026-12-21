@@ -1,6 +1,6 @@
 # Sokke Premier League · Season 4 · 2027
 
-Player registration website, with an organizer dashboard and a Razorpay/Supabase backend designed for Vercel. Registration fee: **₹150 (15,000 paise)**.
+Player registration website, with an organizer dashboard and a Razorpay/Supabase backend designed for Vercel. Registration fee: **₹100 (10,000 paise)**.
 
 ## Important status
 
@@ -16,7 +16,7 @@ Requires Node.js 22 or newer. There are no application runtime npm dependencies.
 npm run dev
 ```
 
-Open http://localhost:3000. The demo simulates a ₹150 payment without using real money or Supabase; data is held only in server memory and clears when restarted. For the organizer page, visit http://localhost:3000/admin.html and enter the **demo-only** token `demo-admin`. Do not reuse it in production.
+Open http://localhost:3000. The demo simulates a ₹100 payment without using real money or Supabase; data is held only in server memory and clears when restarted. For the organizer page, visit http://localhost:3000/admin.html and enter the **demo-only** token `demo-admin`. Do not reuse it in production.
 
 ```sh
 npm test
@@ -76,7 +76,7 @@ Import the GitHub repository in Vercel. Keep the configured "Other"/static frame
 | RAZORPAY_KEY_SECRET | Server-only test secret |
 | RAZORPAY_WEBHOOK_SECRET | Unique webhook signing secret |
 | PAYMENT_MODE | test |
-| REGISTRATION_FEE_INR | 150 |
+| REGISTRATION_FEE_INR | 100 |
 | FORM_APPROVED | false until actual form fields and terms are approved |
 | REGISTRATION_OPEN | false until integration is ready |
 | ADMIN_TOKEN | Random 32+ character private token |
@@ -113,6 +113,6 @@ Redeploy after configuring variables. Test all flows using Razorpay test keys; t
 
 ## Reusable Razorpay Payment Page (optional)
 
-The website can use a reusable organizer-approved Razorpay Payment Page instead of creating individual Checkout orders. Before enabling it, run `supabase/002_hosted_payment_page.sql` after the initial migration. Set `PAYMENT_METHOD=hosted_link`, `HOSTED_PAYMENT_URL` to the approved HTTPS Razorpay short URL, and `PAYMENT_LINK_APPROVED=true` only after checking that the page is active, reusable, belongs to the tournament merchant account and collects the confirmed ₹150 fee. Set `PAYMENT_MODE=live` only when ready to collect real payments, and configure `SUPABASE_SECRET_KEY` (or legacy service-role key) plus `ADMIN_TOKEN`. The same `FORM_APPROVED` and `REGISTRATION_OPEN` gates remain mandatory.
+The website can use a reusable organizer-approved Razorpay Payment Page instead of creating individual Checkout orders. Before enabling it, run `supabase/002_hosted_payment_page.sql` after the initial migration. Set `PAYMENT_METHOD=hosted_link`, `HOSTED_PAYMENT_URL` to the approved HTTPS Razorpay short URL, and `PAYMENT_LINK_APPROVED=true` only after checking that the page is active, reusable, belongs to the tournament merchant account and collects the confirmed ₹100 fee. Set `PAYMENT_MODE=live` only when ready to collect real payments, and configure `SUPABASE_SECRET_KEY` (or legacy service-role key) plus `ADMIN_TOKEN`. The same `FORM_APPROVED` and `REGISTRATION_OPEN` gates remain mandatory. Reset `PAYMENT_LINK_APPROVED=false` whenever the fee or hosted page changes; the external Razorpay page must independently be updated and confirmed before opening registration. Existing records retain their original amounts.
 
-The player registers before opening the hosted page, uses the same contact details and enters the actual Razorpay receipt Payment ID (`pay_...`) afterward. The claim stays pending. The organizer independently checks that payment in Razorpay Dashboard for the exact ID, ₹150 captured amount, correct tournament page, matching player/contact or reference, and no refund/prior use, before manually confirming it. The paid receipt is issued only after the review. A reusable page does not provide a per-registration Checkout order or automatic verification by this integration; payment-page IDs, UPI references and URLs are not payment IDs. Use the original Checkout integration for automatic per-order verification and webhooks.
+The player registers before opening the hosted page, uses the same contact details and enters the actual Razorpay receipt Payment ID (`pay_...`) afterward. The claim stays pending. The organizer independently checks that payment in Razorpay Dashboard for the exact ID, ₹100 captured amount, correct tournament page, matching player/contact or reference, and no refund/prior use, before manually confirming it. The paid receipt is issued only after the review. A reusable page does not provide a per-registration Checkout order or automatic verification by this integration; payment-page IDs, UPI references and URLs are not payment IDs. Use the original Checkout integration for automatic per-order verification and webhooks.
